@@ -22,7 +22,8 @@ export type LocaliseOptions = {
 }
 
 /** Annotation this module appends after prose timestamps: " (13:45 local)". */
-const ANNOTATION_RE = / \((?:\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2}(?::\d{2})? local\)/g
+const ANNOTATION_RE =
+  / \((?:(\d{4})-(\d{2})-(\d{2}) )?([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))? local\)/y
 
 /**
  * All timestamp shapes in one alternation so a single left-to-right pass
@@ -43,10 +44,8 @@ const TIMESTAMP_RE =
 const ISO_PARSE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?:\.\d{1,9})?[Zz]$/i
 
-const DATETIME_PARSE =
-  /^(\d{4})-(\d{2})-(\d{2})[ \t](\d{1,2}):([0-5]\d)(?::([0-5]\d))?[ \t](?:UTC|GMT)$/i
-
-const BARE_PARSE = /^(\d{1,2}):([0-5]\d)(?::([0-5]\d))?[ \t]?(?:UTC|GMT)$/i
+const PROSE_PARSE =
+  /^(?:(\d{4})-(\d{2})-(\d{2})[ \t])?(\d{1,2}):([0-5]\d)(?::([0-5]\d))?[ \t]?(?:UTC|GMT)$/i
 
 const pad = (n: number): string => String(n).padStart(2, "0")
 
@@ -186,37 +185,47 @@ function replaceIso(g: RegExpExecArray, opts: LocaliseOptions): string | null {
   return `${w.year}-${w.month}-${w.day}T${w.hour}:${w.minute}:${w.second}${formatOffset(offsetMin)}`
 }
 
-/** "2026-08-24 03:45 UTC" -> " (2026-08-23 23:45 local)" when the date shifts */
-function annotateDatetime(g: RegExpExecArray, opts: LocaliseOptions): string | null {
-  const [, y = "", mo = "", d = "", h = "", mi = "", s] = g
-  const instant = utcInstant(y, mo, d, h, mi, s)
-  if (!instant) return null
-  return annotation(instant, `${y}-${mo}-${d}`, s !== undefined, opts.timeZone)
+// An authored suffix identical to generated output is indistinguishable here.
+function annotationLength(text: string, start: number, withSeconds: boolean): number {
+  ANNOTATION_RE.lastIndex = start
+  const suffix = ANNOTATION_RE.exec(text)
+  if (!suffix) return 0
+  const [, y, mo = "", d = "", h = "", mi = "", s] = suffix
+  if ((s !== undefined) !== withSeconds) return 0
+  if (y && !utcInstant(y, mo, d, h, mi, s)) return 0
+  return suffix[0].length
 }
 
-/** "03:45 UTC" -> " (13:45 local)", anchored to the UTC date of `now`. */
-function annotateBare(g: RegExpExecArray, opts: LocaliseOptions): string | null {
-  const [, h = "", mi = "", s] = g
-  const now = opts.now ?? new Date()
-  const y = String(now.getUTCFullYear())
-  const mo = pad(now.getUTCMonth() + 1)
-  const d = pad(now.getUTCDate())
-  const instant = utcInstant(y, mo, d, h, mi, s)
-  if (!instant) return null
-  return annotation(instant, `${y}-${mo}-${d}`, s !== undefined, opts.timeZone)
-}
+function transformChunk(text: string, opts: LocaliseOptions, mode: "strip" | "localise"): string {
+  let result = ""
+  let cursor = 0
+  for (const { 0: match, index } of text.matchAll(TIMESTAMP_RE)) {
+    const iso = ISO_PARSE.exec(match)
+    if (iso) {
+      if (mode === "strip") continue
+      result += text.slice(cursor, index) + (replaceIso(iso, opts) ?? match)
+      cursor = index + match.length
+      continue
+    }
 
-function localiseOneMatch(match: string, opts: LocaliseOptions): string {
-  const iso = ISO_PARSE.exec(match)
-  if (iso) return replaceIso(iso, opts) ?? match
+    const prose = PROSE_PARSE.exec(match)
+    if (!prose) continue
+    const now = opts.now ?? new Date()
+    const [, year, month, day, h = "", mi = "", s] = prose
+    const y = year ?? String(now.getUTCFullYear())
+    const mo = month ?? pad(now.getUTCMonth() + 1)
+    const d = day ?? pad(now.getUTCDate())
+    const instant = utcInstant(y, mo, d, h, mi, s)
+    if (!instant) continue
 
-  const datetime = DATETIME_PARSE.exec(match)
-  if (datetime) return match + (annotateDatetime(datetime, opts) ?? "")
-
-  const bare = BARE_PARSE.exec(match)
-  if (bare) return match + (annotateBare(bare, opts) ?? "")
-
-  return match
+    const end = index + match.length
+    result += text.slice(cursor, end)
+    cursor = end + annotationLength(text, end, s !== undefined)
+    if (mode === "localise") {
+      result += annotation(instant, `${y}-${mo}-${d}`, s !== undefined, opts.timeZone) ?? ""
+    }
+  }
+  return result + text.slice(cursor)
 }
 
 // ---------------------------------------------------------------------------
@@ -339,15 +348,13 @@ function applyToProse(text: string, opts: LocaliseOptions, fn: (chunk: string) =
  * Fenced code blocks and inline code spans are left alone unless
  * `skipCode: false` is passed.
  *
- * Idempotent: annotations from an earlier pass are dropped before scanning.
+ * Idempotent: replace any existing annotation attached to a prose timestamp.
  */
 export function localiseUtcTimestamps(text: string, options: LocaliseOptions = {}): string {
-  return applyToProse(text, options, (chunk) =>
-    chunk.replace(ANNOTATION_RE, "").replace(TIMESTAMP_RE, (m) => localiseOneMatch(m, options)),
-  )
+  return applyToProse(text, options, (chunk) => transformChunk(chunk, options, "localise"))
 }
 
 /** Remove annotations added by {@link localiseUtcTimestamps}. */
 export function stripLocalAnnotations(text: string, options: LocaliseOptions = {}): string {
-  return applyToProse(text, options, (chunk) => chunk.replace(ANNOTATION_RE, ""))
+  return applyToProse(text, options, (chunk) => transformChunk(chunk, options, "strip"))
 }

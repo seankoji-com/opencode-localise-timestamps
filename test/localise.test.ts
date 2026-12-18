@@ -305,6 +305,36 @@ describe("code awareness", () => {
 })
 
 describe("stripLocalAnnotations", () => {
+  test("preserves ordinary prose and suffixes the plugin cannot emit", () => {
+    for (const text of [
+      "Meet (13:45 local) or (2026-08-24 14:15:00 local)",
+      "25:45 UTC (13:45 local)",
+      "2026-02-30 03:45 UTC (13:45 local)",
+      "03:45 UTC+5 (13:45 local)",
+      "2026-08-24T03:45Z (13:45 local)",
+      "`03:45 UTC` (13:45 local)",
+      "03:45 UTC (13:45 LOCAL)",
+      "03:45 UTC (3:45 local)",
+      "03:45 UTC (25:45 local)",
+      "03:45 UTC (13:45:00 local)",
+      "03:45 UTC (2026-02-30 13:45 local)",
+    ]) {
+      expect(stripLocalAnnotations(text)).toBe(text)
+      expect(localiseUtcTimestamps(text, UTC)).toBe(text)
+    }
+  })
+
+  test("only replaces the adjacent annotation, including when switching to UTC", () => {
+    const text = "Meet (13:45 local) at 2026-08-24 03:45 UTC (14:00 local)"
+    const annotated = "Meet (13:45 local) at 2026-08-24 03:45 UTC (13:45 local) (14:00 local)"
+    expect(localiseUtcTimestamps(annotated, SYDNEY)).toBe(annotated)
+    expect(stripLocalAnnotations(annotated)).toBe(text)
+    expect(localiseUtcTimestamps(annotated, UTC)).toBe(text)
+    expect(localiseUtcTimestamps(annotated, NYC)).toBe(
+      "Meet (13:45 local) at 2026-08-24 03:45 UTC (2026-08-23 23:45 local) (14:00 local)",
+    )
+  })
+
   test("removes bare-time annotations", () => {
     expect(stripLocalAnnotations("03:45 UTC (13:45 local)")).toBe("03:45 UTC")
   })
